@@ -47,4 +47,491 @@
       background: #263c50;
       border: 1px solid #688499;
       border-radius: 5px;
-      font: 16px system-ui, sans-se
+      font: 16px system-ui, sans-serif;
+    }
+    button {
+      padding: 6px 9px;
+      min-height: 36px;
+      color: inherit;
+      background: #284660;
+      border: 1px solid #688499;
+      border-radius: 6px;
+      font: inherit;
+    }
+    button:disabled { opacity: .5; }
+    #status { color: #b6dcff; }
+    #error { color: #ffb8a9; }
+    [hidden] { display: none !important; }
+  </style>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="overlay">
+    <div id="gesture" aria-label="Drag to rotate and pinch to scale"></div>
+
+    <section id="panel">
+      <h1>WAAM track + substrate</h1>
+      <form id="predict">
+        <label>Current
+          <input id="current" type="number" step="any" value="122" required>
+        </label>
+        <label>Travel speed
+          <input id="speed" type="number" step="any" value="40" required>
+        </label>
+        <button id="predictButton" disabled>Predict bead</button>
+      </form>
+
+      <p id="result">Loading 3D preview…</p>
+      <p id="error" role="alert"></p>
+
+      <details>
+        <summary>Track and substrate dimensions (mm)</summary>
+        <div class="grid">
+          <label>Track length
+            <input id="length" type="number" min="0.001" step="any" value="80">
+          </label>
+          <label>Plate length
+            <input id="plateLength" type="number" min="0.001" step="any" value="110">
+          </label>
+          <label>Plate width
+            <input id="plateWidth" type="number" min="0.001" step="any" value="45">
+          </label>
+          <label>Plate thickness
+            <input id="thickness" type="number" min="0.001" step="any" value="5">
+          </label>
+        </div>
+        <button id="apply" type="button">Apply dimensions</button>
+      </details>
+
+      <p>Drag to rotate · Pinch to scale · Twist to roll</p>
+      <div class="row">
+        <label><input id="showPlate" type="checkbox" checked> Substrate</label>
+        <label><input id="flat" type="checkbox"> Keep flat</label>
+        <button id="reset" type="button">Reset 1×</button>
+        <output id="scale">1.00×</output>
+      </div>
+      <p class="row">
+        <button id="start" type="button" disabled>Start AR</button>
+        <button id="place" type="button" hidden disabled>Place coupon</button>
+        <button id="move" type="button" hidden disabled>Reposition</button>
+        <button id="exit" type="button" hidden>Exit AR</button>
+      </p>
+      <p id="status" role="status">Starting renderer…</p>
+    </section>
+  </div>
+
+  <script type="module">
+    const $ = id => document.getElementById(id);
+    const status = text => { $('status').textContent = text; };
+    const error = text => { $('error').textContent = text; };
+
+    try {
+      const T = await import('three');
+      const { RoomEnvironment } =
+        await import('three/addons/environments/RoomEnvironment.js');
+      init(T, RoomEnvironment);
+    } catch (e) {
+      $('result').textContent = '3D preview could not start.';
+      status('Check your connection and browser WebGL support.');
+      error(e.message);
+      console.error(e);
+    }
+
+    function init(T, RoomEnvironment) {
+      const mm = n => n / 1000;
+      const clamp = T.MathUtils.clamp;
+      const scene = new T.Scene();
+      const camera = new T.PerspectiveCamera(
+        45, innerWidth / innerHeight, 0.001, 30
+      );
+      camera.position.set(0.13, 0.16, 0.28);
+      camera.lookAt(0, -0.035, 0);
+
+      const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.setClearColor(0x000000, 0);
+      renderer.xr.enabled = true;
+      renderer.xr.setReferenceSpaceType('local');
+      document.body.prepend(renderer.domElement);
+
+      scene.add(new T.HemisphereLight(0xffffff, 0x64798b, 2));
+      const key = new T.DirectionalLight(0xffffff, 2.4);
+      key.position.set(0.2, 0.4, 0.15);
+      scene.add(key);
+
+      try {
+        const pmrem = new T.PMREMGenerator(renderer);
+        const room = new RoomEnvironment();
+        scene.environment = pmrem.fromScene(room, 0.04).texture;
+        room.dispose();
+        pmrem.dispose();
+      } catch (e) {
+        console.warn('Using direct lighting without studio reflections.', e);
+      }
+
+      const steel = new T.MeshStandardMaterial({
+        color: 0x648198, metalness: 0.48, roughness: 0.50
+      });
+      const silver = new T.MeshStandardMaterial({
+        color: 0xd7dfe7, metalness: 0.75, roughness: 0.31
+      });
+
+      // Surface pose → inspection rotation and scale → complete coupon.
+      const anchor = new T.Group();
+      const spin = new T.Group();
+      const model = new T.Group();
+      scene.add(anchor);
+      anchor.add(spin);
+      spin.add(model);
+
+      let plate, bead;
+      let thickness = mm(5);
+      let magnification = 1;
+      let prediction = null;
+
+      function mount() {
+        model.position.y = -thickness / 2;
+        const sign = $('showPlate').checked ? 1 : -1;
+        spin.position.y = sign * thickness * magnification / 2;
+      }
+
+      function setScale(value) {
+        magnification = clamp(value, 0.25, 5);
+        spin.scale.setScalar(magnification);
+        $('scale').textContent = `${magnification.toFixed(2)}×`;
+        mount();
+      }
+
+      // Convex hull of measured [current, travel speed] settings.
+      const hull = [
+        [140, 38], [140, 73], [115, 68], [75, 33],
+        [70, 23], [70, 13], [135, 13]
+      ];
+
+      function inMeasuredRegion(current, speed) {
+        return hull.every(([x1, y1], i) => {
+          const [x2, y2] = hull[(i + 1) % hull.length];
+          return (x2 - x1) * (speed - y1) -
+                 (y2 - y1) * (current - x1) >= -1e-8;
+        });
+      }
+
+      function predictDimensions(current, speed) {
+        return {
+          h: 7.15569926 - 0.00806923 * current - 0.04079796 * speed,
+          w: 5.67115516 + 0.02498297 * current - 0.05887838 * speed
+        };
+      }
+
+      function build({ h, w }) {
+        const [l, a, b, t] = ['length', 'plateLength', 'plateWidth', 'thickness']
+          .map(id => $(id).valueAsNumber);
+
+        if (![h, w, l, a, b, t].every(v => Number.isFinite(v) && v > 0)) {
+          error('Enter positive dimensions.');
+          return false;
+        }
+        if (l > a || w > b) {
+          error('The track must fit within the plate length and width.');
+          return false;
+        }
+
+        for (const mesh of [plate, bead]) {
+          if (mesh) {
+            model.remove(mesh);
+            mesh.geometry.dispose();
+          }
+        }
+
+        thickness = mm(t);
+        plate = new T.Mesh(
+          new T.BoxGeometry(mm(a), thickness, mm(b)), steel
+        );
+        plate.position.y = thickness / 2;
+        plate.visible = $('showPlate').checked;
+
+        // Parabolic section entirely ABOVE the plate: no dilution.
+        const section = new T.Shape();
+        section.moveTo(-mm(w) / 2, 0);
+        for (let i = 1; i <= 48; i++) {
+          const u = 2 * i / 48 - 1;
+          section.lineTo(u * mm(w) / 2, mm(h) * (1 - u * u));
+        }
+        section.closePath();
+
+        const g = new T.ExtrudeGeometry(section, {
+          depth: mm(l), bevelEnabled: false, steps: 1
+        });
+        g.translate(0, 0, -mm(l) / 2);
+        g.rotateY(Math.PI / 2);
+
+        bead = new T.Mesh(g, silver);
+        bead.position.y = thickness;
+        model.add(plate, bead);
+        mount();
+
+        $('result').textContent =
+          `Predicted H: ${h.toFixed(3)} · W: ${w.toFixed(3)} · H/W: ${(h / w).toFixed(4)}`;
+        error('');
+        return true;
+      }
+
+      function runPrediction() {
+        const current = $('current').valueAsNumber;
+        const speed = $('speed').valueAsNumber;
+        if (!Number.isFinite(current) || !Number.isFinite(speed)) {
+          error('Enter current and travel speed.');
+          return;
+        }
+        if (!inMeasuredRegion(current, speed)) {
+          error('Outside the measured current–speed region. Model unchanged.');
+          return;
+        }
+        const next = predictDimensions(current, speed);
+        if (build(next)) {
+          prediction = next;
+          status(`Updated for current ${current}, travel speed ${speed}.`);
+        }
+      }
+
+      $('predict').onsubmit = e => {
+        e.preventDefault();
+        runPrediction();
+      };
+      $('apply').onclick = () => {
+        if (prediction && build(prediction)) status('Coupon dimensions updated.');
+      };
+      $('showPlate').onchange = () => {
+        if (plate) plate.visible = $('showPlate').checked;
+        mount();
+      };
+
+      let session = null;
+      let hitSource = null;
+      let placed = false;
+
+      const gesture = $('gesture');
+      const points = new Map();
+      const axis = new T.Vector3();
+      const delta = new T.Quaternion();
+      const viewQ = new T.Quaternion();
+      const inverse = new T.Quaternion();
+
+      function reset() {
+        points.clear();
+        spin.quaternion.identity();
+        setScale(1);
+      }
+
+      $('reset').onclick = reset;
+      $('flat').onchange = () => {
+        if ($('flat').checked) spin.quaternion.identity();
+      };
+
+      function rotateInView(x, y, z, radians) {
+        const view = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
+        view.getWorldQuaternion(viewQ);
+        anchor.getWorldQuaternion(inverse).invert();
+        axis.set(x, y, z).applyQuaternion(viewQ).applyQuaternion(inverse);
+        delta.setFromAxisAngle(axis.normalize(), radians);
+        spin.quaternion.premultiply(delta).normalize();
+      }
+
+      const point = e => [e.clientX, e.clientY];
+      const distance = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const angle = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]);
+
+      gesture.onpointerdown = e => {
+        if ((session && !placed) || points.size >= 2 || e.button !== 0) return;
+        points.set(e.pointerId, point(e));
+        gesture.setPointerCapture(e.pointerId);
+      };
+
+      gesture.onpointermove = e => {
+        const previous = points.get(e.pointerId);
+        if (!previous || (session && !placed)) return;
+
+        const old = [...points.values()];
+        const next = point(e);
+        points.set(e.pointerId, next);
+
+        if (points.size === 1) {
+          const dx = (next[0] - previous[0]) * 0.008;
+          const dy = (next[1] - previous[1]) * 0.008;
+          if ($('flat').checked) {
+            spin.rotateY(dx);
+          } else {
+            rotateInView(0, 1, 0, dx);
+            rotateInView(1, 0, 0, dy);
+          }
+          return;
+        }
+
+        const now = [...points.values()];
+        const before = distance(...old);
+        const after = distance(...now);
+        if (before < 8 || after < 8) return;
+        setScale(magnification * after / before);
+
+        if (!$('flat').checked) {
+          const twist = angle(...now) - angle(...old);
+          rotateInView(0, 0, 1, -Math.atan2(Math.sin(twist), Math.cos(twist)));
+        }
+      };
+
+      for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        gesture.addEventListener(name, e => points.delete(e.pointerId));
+      }
+      window.addEventListener('blur', () => points.clear());
+      gesture.addEventListener('wheel', e => {
+        if (session && !placed) return;
+        e.preventDefault();
+        setScale(magnification * Math.exp(-clamp(e.deltaY, -150, 150) * 0.002));
+      }, { passive: false });
+
+      $('overlay').addEventListener('beforexrselect', e => e.preventDefault());
+
+      const reticle = new T.Mesh(
+        new T.RingGeometry(0.007, 0.009, 40).rotateX(-Math.PI / 2),
+        new T.MeshBasicMaterial({ color: 0x42ffb2, side: T.DoubleSide })
+      );
+      reticle.matrixAutoUpdate = false;
+      reticle.visible = false;
+      scene.add(reticle);
+
+      function setARUI(active) {
+        $('start').hidden = active;
+        for (const id of ['place', 'move', 'exit']) $(id).hidden = !active;
+        $('place').disabled = true;
+        $('move').disabled = true;
+      }
+
+      function endAR() {
+        hitSource = null;
+        session = null;
+        placed = false;
+        reticle.visible = false;
+        anchor.position.set(0, 0, 0);
+        anchor.quaternion.identity();
+        anchor.visible = true;
+        points.clear();
+        setARUI(false);
+        $('start').disabled = false;
+        status('3D preview. Drag or pinch above the controls.');
+      }
+
+      $('start').onclick = async () => {
+        if (!window.isSecureContext || !navigator.xr) {
+          status('Open the HTTPS site on a WebXR AR-capable phone.');
+          return;
+        }
+        $('start').disabled = true;
+        status('Starting AR…');
+        let active;
+        try {
+          active = await navigator.xr.requestSession('immersive-ar', {
+            requiredFeatures: ['hit-test', 'dom-overlay'],
+            domOverlay: { root: $('overlay') }
+          });
+          session = active;
+          active.addEventListener('end', endAR, { once: true });
+          setARUI(true);
+          anchor.visible = false;
+          placed = false;
+          reset();
+
+          await renderer.xr.setSession(active);
+          if (session !== active) return;
+          const viewer = await active.requestReferenceSpace('viewer');
+          if (session !== active) return;
+          const source = await active.requestHitTestSource({ space: viewer });
+          if (session !== active) {
+            try { source.cancel(); } catch {}
+            return;
+          }
+          hitSource = source;
+          status('Aim at a tabletop. When the green ring appears, tap Place coupon.');
+        } catch (e) {
+          if (active && session === active) {
+            try { await active.end(); } catch { endAR(); }
+          }
+          $('start').disabled = false;
+          status(`Could not start AR: ${e.message}`);
+        }
+      };
+
+      $('place').onclick = () => {
+        if (!session || !reticle.visible) return;
+        anchor.position.setFromMatrixPosition(reticle.matrix);
+        anchor.quaternion.setFromRotationMatrix(reticle.matrix);
+        placed = true;
+        anchor.visible = true;
+        reticle.visible = false;
+        $('place').disabled = true;
+        $('move').disabled = false;
+        status('Placed. Drag, pinch or twist above the controls.');
+      };
+
+      $('move').onclick = () => {
+        placed = false;
+        anchor.visible = false;
+        reticle.visible = false;
+        points.clear();
+        $('place').disabled = true;
+        $('move').disabled = true;
+        status('Aim at a new position, then tap Place coupon.');
+      };
+
+      $('exit').onclick = async () => {
+        try { await session?.end(); }
+        catch (e) { status(e.message); }
+      };
+
+      const poseMatrix = new T.Matrix4();
+      const normal = new T.Vector3();
+
+      renderer.setAnimationLoop((_, frame) => {
+        if (frame && hitSource && !placed) {
+          const reference = renderer.xr.getReferenceSpace();
+          reticle.visible = false;
+          if (reference) {
+            for (const hit of frame.getHitTestResults(hitSource)) {
+              const pose = hit.getPose(reference);
+              if (!pose) continue;
+              poseMatrix.fromArray(pose.transform.matrix);
+              normal.setFromMatrixColumn(poseMatrix, 1).normalize();
+              if (normal.y < 0.95) continue;
+              reticle.matrix.copy(poseMatrix);
+              reticle.matrixWorldNeedsUpdate = true;
+              reticle.visible = true;
+              break;
+            }
+          }
+          $('place').disabled = !reticle.visible;
+        }
+        renderer.render(scene, camera);
+      });
+
+      window.addEventListener('resize', () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+      });
+
+      runPrediction();
+      $('predictButton').disabled = false;
+      $('start').disabled = false;
+      status('3D preview. Drag or pinch above the controls.');
+    }
+  </script>
+</body>
+</html>
