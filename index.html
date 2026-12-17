@@ -110,11 +110,30 @@
     <p id="result"></p>
     <p id="error" role="alert"></p>
 
-    <label for="angle">Coupon angle: <output id="angleValue">0°</output></label>
-    <input id="angle" type="range" min="0" max="359" step="1" value="0">
-    <div class="row">
-      <button id="minus" type="button">−5°</button>
-      <button id="plus" type="button">+5°</button>
+   <fieldset id="rotation-controls">
+  <legend>Rotate complete geometry</legend>
+
+  <label for="rot-x">
+    X — roll along track: <output id="rot-x-value">0°</output>
+  </label>
+  <input id="rot-x" type="range" min="0" max="360" step="1" value="0">
+
+  <label for="rot-y">
+    Y — turn on substrate plane: <output id="rot-y-value">0°</output>
+  </label>
+  <input id="rot-y" type="range" min="0" max="360" step="1" value="0">
+
+  <label for="rot-z">
+    Z — tilt track end-to-end: <output id="rot-z-value">0°</output>
+  </label>
+  <input id="rot-z" type="range" min="0" max="360" step="1" value="0">
+
+  <div class="row">
+    <button id="yaw-minus" type="button">Y −5°</button>
+    <button id="yaw-plus" type="button">Y +5°</button>
+    <button id="reset-rotation" type="button">Reset all axes</button>
+  </div>
+</fieldset>
       <button id="resetAngle" type="button">Reset angle</button>
     </div>
 
