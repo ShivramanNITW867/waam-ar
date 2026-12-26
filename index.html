@@ -2,83 +2,163 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101923">
   <title>WAAM AR</title>
   <style>
     * { box-sizing: border-box; }
+
     body {
       margin: 0;
       background: #101923;
       color: #fff;
       font: 16px system-ui, sans-serif;
     }
-    canvas { position: fixed; inset: 0; display: block; }
-    #overlay { position: fixed; inset: 0; z-index: 1; pointer-events: none; }
-    #touch { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
-    #touch[hidden] { display: none; }
-    #panel {
-      position: relative;
+
+    canvas.viewer { position: fixed; inset: 0; display: block; }
+
+    #overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    #touch {
+      position: absolute;
+      inset: 0;
       pointer-events: auto;
+      touch-action: none;
+    }
+
+    #touch[hidden] { display: none; }
+
+    #panel {
+      position: absolute;
+      left: 50%;
+      bottom: max(8px, env(safe-area-inset-bottom));
+      transform: translateX(-50%);
       width: min(460px, calc(100% - 24px));
-      max-height: 55dvh;
-      overflow: auto;
-      margin: 12px;
-      padding: 14px;
+      max-height: 48vh;
+      max-height: 48dvh;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      pointer-events: auto;
+      padding: 12px;
       border: 1px solid #53677b;
-      border-radius: 12px;
-      background: #102030ed;
+      border-radius: 14px;
+      background: #102030f2;
     }
-    h1 { margin: 0 0 10px; font-size: 19px; }
-    form, nav { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+
+    h1 { margin: 0 0 8px; font-size: 20px; }
+
+    form, nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: end;
+    }
+
     nav { margin-top: 8px; }
-    label { display: grid; gap: 4px; flex: 1 1 100px; }
-    input, button {
-      font: inherit;
-      padding: 8px;
-      min-height: 42px;
-      border-radius: 7px;
-      border: 1px solid #879bab;
+
+    form label {
+      display: grid;
+      gap: 4px;
+      flex: 1 1 95px;
     }
-    input { width: 100%; min-width: 0; }
+
+    input, button { font: inherit; }
+
+    input[type="number"], button {
+      min-height: 40px;
+      padding: 7px;
+      border: 1px solid #879bab;
+      border-radius: 8px;
+    }
+
+    input[type="number"] { width: 100%; min-width: 0; }
     button { background: #dce9f5; color: #102030; }
     button:disabled { opacity: .55; }
-    p { margin: 8px 0 0; }
+
+    details { margin-top: 8px; }
+    summary { cursor: pointer; padding: 5px 0; }
+
+    .axis {
+      display: grid;
+      grid-template-columns: 52px minmax(0, 1fr) 48px;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .axis input { width: 100%; min-height: 32px; }
+    output { text-align: right; }
+
+    p { margin: 7px 0 0; }
     #result { color: #d9eaff; }
-    small { color: #c6d3de; }
+    #status, small { color: #c6d3de; }
   </style>
 </head>
 <body>
   <div id="overlay">
     <div id="touch" hidden aria-hidden="true"></div>
-    <section id="panel" aria-label="Weld bead controls">
-      <h1>WAAM AR —  100 × 50 × 6 mm · Touch</h1>
+
+    <section id="panel" aria-label="WAAM controls">
+      <h1>WAAM AR</h1>
+
       <form id="settings">
-        <label>Current
+        <label>
+          Current
           <input id="current" type="number" step="any"
                  inputmode="decimal" value="112" required>
         </label>
-        <label>Travel speed
+        <label>
+          Travel speed
           <input id="speed" type="number" step="any"
                  inputmode="decimal" value="26" required>
         </label>
         <button id="update" type="submit" disabled>Update bead</button>
       </form>
+
+      <details>
+        <summary>Roll, pitch and yaw</summary>
+
+        <label class="axis">
+          <span>Roll</span>
+          <input id="roll" type="range" min="-180" max="180" value="0">
+          <output id="roll-value" for="roll">0°</output>
+        </label>
+
+        <label class="axis">
+          <span>Pitch</span>
+          <input id="pitch" type="range" min="-180" max="180" value="0">
+          <output id="pitch-value" for="pitch">0°</output>
+        </label>
+
+        <label class="axis">
+          <span>Yaw</span>
+          <input id="yaw" type="range" min="-180" max="180" value="0">
+          <output id="yaw-value" for="yaw">0°</output>
+        </label>
+      </details>
+
       <nav aria-label="Display controls">
         <button id="ar" type="button" disabled>Start AR</button>
         <button id="scale" type="button" disabled>Display: 10×</button>
         <button id="reset" type="button" disabled>Reset view</button>
       </nav>
+
       <p id="result" aria-live="polite"></p>
       <p id="status" role="status">Starting…</p>
-      <p><small>Track: 50 mm. Drag below the controls to rotate; pinch to zoom. In AR, place the plate first.</small></p>
+      <p><small>Drag above the controls to rotate. Pinch to zoom.</small></p>
     </section>
   </div>
 
   <script>
-    window.addEventListener('error', event => {
+    window.addEventListener('error', function (event) {
       if (event.message) {
         document.getElementById('status').textContent =
-          'Startup error: ' + event.message;
+          'App error: ' + event.message;
       }
     });
   </script>
@@ -86,6 +166,12 @@
   <script type="module">
     const $ = id => document.getElementById(id);
     const status = text => { $('status').textContent = text; };
+
+    const PLATE_LENGTH = 100;
+    const PLATE_WIDTH = 50;
+    const PLATE_THICKNESS = 6;
+    const TRACK_LENGTH = 50;
+    const AXES = ['roll', 'pitch', 'yaw'];
 
     async function withTimeout(promise, message) {
       let timer;
@@ -110,24 +196,24 @@
         );
       }
 
-      let bundle;
+      let model;
       try {
-        bundle = await response.json();
+        model = await response.json();
       } catch {
         throw new Error('bead-model.json is not valid JSON. Export it again from Colab.');
       }
 
-      if (!bundle.models?.Width || !bundle.models?.Height ||
-          !Array.isArray(bundle.boundary)) {
+      if (!model.models?.Width || !model.models?.Height ||
+          !Array.isArray(model.boundary)) {
         throw new Error('Model format not recognized. Use the Colab JSON export.');
       }
-      return bundle;
+      return model;
     }
 
     function predict(model, inputs) {
       if (model.type === 'linear') {
         return model.coef.reduce(
-          (sum, coefficient, i) => sum + coefficient * inputs[i],
+          (sum, coefficient, index) => sum + coefficient * inputs[index],
           model.intercept
         );
       }
@@ -135,6 +221,7 @@
       if (model.type === 'forest' && model.trees?.length) {
         const values = inputs.map(value => Math.fround(value));
         let sum = 0;
+
         for (const tree of model.trees) {
           let node = 0;
           while (tree.left[node] !== -1) {
@@ -144,15 +231,21 @@
           }
           sum += tree.value[node];
         }
+
         return sum / model.trees.length;
       }
 
       throw new Error('Unsupported model type in bead-model.json.');
     }
 
+    const wrapDegrees = value => ((value + 180) % 360 + 360) % 360 - 180;
+    const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
     async function main() {
       status('Step 1 of 2: Loading bead-model.json…');
-      const model = await withTimeout(loadModel(), 'Model file load timed out.');
+      const model = await withTimeout(
+        loadModel(), 'Model file load timed out.'
+      );
 
       status('Step 2 of 2: Loading the 3D viewer…');
       const THREE = await withTimeout(
@@ -160,12 +253,28 @@
         'Three.js load timed out. Try opening the page on another network.'
       );
 
+      for (const [id, feature] of [
+        ['current', 'current'],
+        ['speed', 'travel speed']
+      ]) {
+        const bounds = model.bounds?.[feature];
+        if (Array.isArray(bounds) && bounds.length === 2) {
+          $(id).min = bounds[0];
+          $(id).max = bounds[1];
+          $(id).title = `Observed range: ${bounds[0]}–${bounds[1]}`;
+        }
+      }
+
       const scene = new THREE.Scene();
       const camera = new THREE.PerspectiveCamera(
         52, innerWidth / innerHeight, 0.01, 30
       );
 
-      const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+      const renderer = new THREE.WebGLRenderer({
+        alpha: true,
+        antialias: true
+      });
+      renderer.domElement.className = 'viewer';
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(innerWidth, innerHeight);
       renderer.xr.enabled = true;
@@ -180,34 +289,38 @@
       }
 
       const placement = new THREE.Group();
-      const assembly = new THREE.Group();
+      const pivot = new THREE.Group();
       scene.add(placement);
-      placement.add(assembly);
-      assembly.visible = false;
+      placement.add(pivot);
+      pivot.visible = false;
 
-      // Brushed-silver texture generated in the browser.
       function brushedSilver(base, roughness, seed) {
-        const textureCanvas = document.createElement('canvas');
-        textureCanvas.width = textureCanvas.height = 256;
-        const ctx = textureCanvas.getContext('2d');
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 256;
+        const ctx = canvas.getContext('2d');
 
-        for (let x = 0; x < 256; x++) {
+        for (let x = 0; x < canvas.width; x++) {
           seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
           const shade = base + ((seed >>> 25) % 22) - 11;
           ctx.fillStyle = `rgb(${shade}, ${shade}, ${Math.min(shade + 5, 255)})`;
-          ctx.fillRect(x, 0, 1, 256);
+          ctx.fillRect(x, 0, 1, canvas.height);
         }
 
-        const map = new THREE.CanvasTexture(textureCanvas);
+        const map = new THREE.CanvasTexture(canvas);
         map.colorSpace = THREE.SRGBColorSpace;
-        return new THREE.MeshStandardMaterial({ map, metalness: 0.28, roughness });
+
+        return new THREE.MeshStandardMaterial({
+          map,
+          metalness: 0.28,
+          roughness
+        });
       }
 
       const plate = new THREE.Mesh(
         new THREE.BoxGeometry(1, 1, 1),
         brushedSilver(159, 0.53, 17)
       );
-      assembly.add(plate);
+      pivot.add(plate);
 
       const section = new THREE.Shape();
       section.moveTo(-0.5, 0);
@@ -223,12 +336,18 @@
       });
       beadGeometry.translate(0, 0, -0.5);
 
-      const bead = new THREE.Mesh(beadGeometry, brushedSilver(221, 0.32, 29));
-      assembly.add(bead);
+      const bead = new THREE.Mesh(
+        beadGeometry,
+        brushedSilver(221, 0.32, 29)
+      );
+      pivot.add(bead);
 
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(0.035, 0.043, 32).rotateX(-Math.PI / 2),
-        new THREE.MeshBasicMaterial({ color: 0x29f5c2, side: THREE.DoubleSide })
+        new THREE.MeshBasicMaterial({
+          color: 0x29f5c2,
+          side: THREE.DoubleSide
+        })
       );
       ring.visible = false;
       ring.matrixAutoUpdate = false;
@@ -236,26 +355,51 @@
 
       const touch = $('touch');
       const fingers = new Map();
+      const angles = { roll: 0, pitch: 0, yaw: 0 };
+
       let prediction = null;
       let displayScale = 10;
       let zoom = 1;
-      let yaw = 0;
       let session = null;
       let hitSource = null;
       let arSupported = false;
 
       function fitPreviewCamera() {
         const size = displayScale / 10;
-        const narrowScreen = Math.max(1, 0.75 / camera.aspect);
-        const distance = size * narrowScreen;
-        camera.position.set(0.85 * distance, 0.73 * distance, 1.35 * distance);
+        const distance = size * Math.max(1, 0.75 / camera.aspect);
+
+        camera.position.set(
+          0.85 * distance, 0.73 * distance, 1.35 * distance
+        );
         camera.lookAt(0, 0.03 * size, 0);
 
-        // Shift the preview down so it stays clear of the controls.
+        // Move the 3D preview up, away from the bottom controls.
         camera.setViewOffset(
-          innerWidth, innerHeight, 0, innerHeight * 0.19,
+          innerWidth, innerHeight, 0, -innerHeight * 0.18,
           innerWidth, innerHeight
         );
+      }
+
+      function applyTransform() {
+        const radians = Math.PI / 180;
+
+        // X = pitch, Y = yaw, Z = roll. Track length runs along Z.
+        pivot.rotation.set(
+          angles.pitch * radians,
+          angles.yaw * radians,
+          angles.roll * radians,
+          'YXZ'
+        );
+        pivot.scale.setScalar(zoom);
+
+        // At zero pitch/roll, keep the plate bottom at the placement point.
+        pivot.position.y = PLATE_THICKNESS * displayScale * zoom / 2000;
+
+        for (const axis of AXES) {
+          const degrees = Math.round(angles[axis]);
+          $(axis).value = degrees;
+          $(`${axis}-value`).textContent = `${degrees}°`;
+        }
       }
 
       function draw() {
@@ -263,15 +407,17 @@
         const { width, height } = prediction;
         const unit = displayScale / 1000;
 
-        // X = width, Y = thickness, Z = length.
-        plate.scale.set(50 * unit, 6 * unit, 100 * unit);
-        plate.position.y = 3 * unit;
-        bead.scale.set(width * unit, height * unit, 50 * unit);
-        bead.position.y = 6 * unit;
+        plate.scale.set(
+          PLATE_WIDTH * unit,
+          PLATE_THICKNESS * unit,
+          PLATE_LENGTH * unit
+        );
 
-        assembly.scale.setScalar(zoom);
-        assembly.rotation.y = yaw;
-        assembly.visible = true;
+        bead.scale.set(width * unit, height * unit, TRACK_LENGTH * unit);
+        bead.position.y = PLATE_THICKNESS * unit / 2;
+
+        applyTransform();
+        pivot.visible = true;
 
         $('result').textContent =
           `Width: ${width.toFixed(2)} mm · Height: ${height.toFixed(2)} mm` +
@@ -287,6 +433,7 @@
             $('current').valueAsNumber,
             $('speed').valueAsNumber
           ];
+
           if (!inputs.every(Number.isFinite)) {
             throw new Error('Enter two valid numbers.');
           }
@@ -294,24 +441,35 @@
           if (model.boundary.some(
             ([a, b, offset]) => a * inputs[0] + b * inputs[1] + offset > 1e-8
           )) {
-            throw new Error('This current–speed combination is outside the measured region.');
+            throw new Error(
+              'This current–speed combination is outside the measured region.'
+            );
           }
 
           const width = predict(model.models.Width, inputs);
           const height = predict(model.models.Height, inputs);
-          if (![width, height].every(value => Number.isFinite(value) && value > 0)) {
+
+          if (![width, height].every(n => Number.isFinite(n) && n > 0)) {
             throw new Error('The model returned invalid dimensions.');
           }
 
           prediction = { width, height };
           draw();
           if (!session) $('ar').disabled = !arSupported;
+
           status(session && !placement.visible
             ? 'Aim at a tabletop and tap when the green ring appears.'
             : 'Bead updated. Drag to rotate or pinch to zoom.');
         } catch (error) {
           status(error.message + (prediction ? ' Previous bead kept.' : ''));
         }
+      }
+
+      for (const axis of AXES) {
+        $(axis).addEventListener('input', event => {
+          angles[axis] = Number(event.target.value);
+          applyTransform();
+        });
       }
 
       function pinchDistance() {
@@ -321,32 +479,46 @@
 
       touch.addEventListener('pointerdown', event => {
         if (event.button !== 0 || fingers.size >= 2) return;
-        fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+        fingers.set(event.pointerId, {
+          x: event.clientX,
+          y: event.clientY
+        });
         touch.setPointerCapture(event.pointerId);
       });
 
       touch.addEventListener('pointermove', event => {
-        const old = fingers.get(event.pointerId);
-        if (!old) return;
+        const previous = fingers.get(event.pointerId);
+        if (!previous) return;
 
-        const previousDistance = fingers.size === 2 ? pinchDistance() : 0;
-        fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        const oldDistance = fingers.size === 2 ? pinchDistance() : 0;
+        fingers.set(event.pointerId, {
+          x: event.clientX,
+          y: event.clientY
+        });
 
         if (fingers.size === 1) {
-          yaw += (event.clientX - old.x) * 2 * Math.PI / innerWidth;
-          assembly.rotation.y = yaw;
-        } else if (previousDistance > 0) {
-          zoom = Math.max(0.25, Math.min(3, zoom * pinchDistance() / previousDistance));
-          assembly.scale.setScalar(zoom);
+          angles.yaw = wrapDegrees(
+            angles.yaw + (event.clientX - previous.x) * 360 / innerWidth
+          );
+        } else if (oldDistance > 0) {
+          zoom = clamp(zoom * pinchDistance() / oldDistance, 0.25, 3);
         }
+
+        applyTransform();
       });
 
       for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-        touch.addEventListener(name, event => fingers.delete(event.pointerId));
+        touch.addEventListener(name, event => {
+          fingers.delete(event.pointerId);
+        });
       }
 
+      // Panel interactions and gestures should not move the AR placement.
       for (const element of [$('panel'), touch]) {
-        element.addEventListener('beforexrselect', event => event.preventDefault());
+        element.addEventListener('beforexrselect', event => {
+          event.preventDefault();
+        });
       }
 
       $('settings').addEventListener('submit', updateBead);
@@ -361,10 +533,13 @@
 
       $('reset').onclick = () => {
         fingers.clear();
-        yaw = 0;
+        angles.roll = angles.pitch = angles.yaw = 0;
         zoom = 1;
-        draw();
-        status('Rotation and pinch zoom reset.');
+        applyTransform();
+
+        status(session && !placement.visible
+          ? 'View reset. Aim at a tabletop to place the model.'
+          : 'Roll, pitch, yaw and pinch zoom reset.');
       };
 
       function resetAR() {
@@ -373,10 +548,12 @@
         fingers.clear();
         touch.hidden = false;
         ring.visible = false;
+
         placement.matrixAutoUpdate = true;
         placement.matrix.identity();
         placement.matrixWorldNeedsUpdate = true;
         placement.visible = true;
+
         fitPreviewCamera();
         $('ar').textContent = 'Start AR';
         $('ar').disabled = !arSupported || !prediction;
@@ -391,6 +568,7 @@
         if (!prediction) return;
 
         $('ar').disabled = true;
+
         try {
           const active = await navigator.xr.requestSession('immersive-ar', {
             requiredFeatures: ['hit-test', 'dom-overlay'],
@@ -411,16 +589,18 @@
 
           active.addEventListener('select', () => {
             if (placement.visible || !ring.visible) return;
+
             placement.matrix.copy(ring.matrix);
             placement.matrixWorldNeedsUpdate = true;
             placement.visible = true;
             ring.visible = false;
             touch.hidden = false;
-            status('Placed. Drag to rotate, pinch to zoom, or update the bead.');
+
+            status('Placed. Drag, pinch, or use the rotation sliders.');
           });
 
           $('ar').textContent = 'Exit AR';
-          status('Aim at a tabletop and tap outside the controls when the green ring appears.');
+          status('Aim at a tabletop. Tap above the controls when the green ring appears.');
         } catch (error) {
           if (session) await session.end().catch(() => {});
           status(`Camera AR could not start: ${error.message}. Use the 3D preview.`);
@@ -431,16 +611,17 @@
 
       renderer.setAnimationLoop((_, frame) => {
         if (frame && hitSource && !placement.visible) {
-          const ref = renderer.xr.getReferenceSpace();
+          const reference = renderer.xr.getReferenceSpace();
           const hit = frame.getHitTestResults(hitSource)[0];
-          const pose = hit && ref ? hit.getPose(ref) : null;
-          ring.visible = Boolean(pose);
+          const pose = hit && reference ? hit.getPose(reference) : null;
 
+          ring.visible = Boolean(pose);
           if (pose) {
             ring.matrix.fromArray(pose.transform.matrix);
             ring.matrixWorldNeedsUpdate = true;
           }
         }
+
         renderer.render(scene, camera);
       });
 
@@ -458,7 +639,9 @@
       updateBead();
 
       try {
-        arSupported = Boolean(await navigator.xr?.isSessionSupported('immersive-ar'));
+        arSupported = Boolean(
+          await navigator.xr?.isSessionSupported('immersive-ar')
+        );
       } catch {
         arSupported = false;
       }
