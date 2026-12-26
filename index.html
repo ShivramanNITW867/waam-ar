@@ -3,31 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101923">
-  <title>WAAM Weld Bead AR — Silver Substrate</title>
+  <title>WAAM AR —  Substrate</title>
   <style>
     * { box-sizing: border-box; }
-
-    body {
-      margin: 0;
-      background: #101923;
-      color: #fff;
-      font: 16px system-ui, sans-serif;
-    }
-
-    canvas {
-      display: block;
-      position: fixed;
-      inset: 0;
-    }
-
-    #overlay {
-      position: fixed;
-      inset: 0;
-      z-index: 1;
-      pointer-events: none;
-    }
-
+    body { margin: 0; background: #101923; color: white; font: 16px system-ui; }
+    canvas { position: fixed; inset: 0; display: block; }
+    #overlay { position: fixed; inset: 0; z-index: 1; pointer-events: none; }
     #panel {
       pointer-events: auto;
       width: min(460px, calc(100% - 24px));
@@ -35,79 +16,88 @@
       overflow: auto;
       margin: 12px;
       padding: 14px;
-      background: #102030ed;
       border: 1px solid #53677b;
-      border-radius: 14px;
+      border-radius: 12px;
+      background: #102030ed;
     }
-
-    h1 { margin: 0 0 10px; font-size: 19px; }
-
-    form, .buttons {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: end;
-      gap: 8px;
-    }
-
-    label { display: grid; gap: 4px; flex: 1 1 120px; }
-
-    input, button {
-      font: inherit;
-      padding: 8px;
-      min-height: 42px;
-      border-radius: 8px;
-    }
-
+    h1 { font-size: 19px; margin: 0 0 10px; }
+    form, nav { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+    nav { margin-top: 8px; }
+    label { display: grid; gap: 4px; flex: 1 1 110px; }
+    input, button { font: inherit; padding: 8px; min-height: 42px; border-radius: 7px; }
     input { width: 100%; min-width: 0; border: 1px solid #879bab; }
     button { border: 0; background: #dce9f5; color: #102030; }
     button:disabled { opacity: .55; }
-    .buttons { margin-top: 9px; }
     p { margin: 8px 0 0; }
-    #result { color: #e7eff8; }
-    .note { color: #bdcbd9; font-size: 13px; }
+    small { color: #c6d3de; }
   </style>
 </head>
 <body>
   <div id="overlay">
     <section id="panel" aria-label="Weld bead controls">
-      <h1>WAAM Weld Bead AR — Silver Substrate</h1>
-
+      <h1>WAAM AR — Silver 100 × 50 × 6 mm</h1>
       <form id="settings">
-        <label>
-          Current
+        <label>Current
           <input id="current" type="number" step="any"
                  inputmode="decimal" value="112" required>
         </label>
-        <label>
-          Travel speed
+        <label>Travel speed
           <input id="speed" type="number" step="any"
                  inputmode="decimal" value="26" required>
         </label>
         <button id="update" type="submit" disabled>Update bead</button>
       </form>
-
-      <div class="buttons">
+      <nav aria-label="Display controls">
         <button id="ar" type="button" disabled>Start AR</button>
         <button id="scale" type="button">Display: 10×</button>
         <button id="rotate" type="button">Rotate 45°</button>
-      </div>
-
+      </nav>
       <p id="result" aria-live="polite"></p>
-      <p id="status" role="status">Loading the 3D viewer and model…</p>
-      <p class="note">
-        Browser model · Illustrative 50 mm bead track on a silver substrate.
-      </p>
+      <p id="status" role="status">Starting…</p>
+      <p><small>Plate: 100 × 50 × 6 mm (L × W × T). Illustrative track length: 50 mm.</small></p>
     </section>
   </div>
 
   <script type="module">
     const $ = id => document.getElementById(id);
-    const setStatus = message => { $('status').textContent = message; };
+    const status = text => { $('status').textContent = text; };
 
-    const TRACK_LENGTH_MM = 50;
-    const PLATE_WIDTH_MM = 22;
-    const PLATE_LENGTH_MM = 65;
-    const PLATE_THICKNESS_MM = 2;
+    async function withTimeout(promise, message) {
+      let timer;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(message)), 15000);
+          })
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function loadModel() {
+      const response = await fetch('./bead-model.json');
+      if (!response.ok) {
+        throw new Error(
+          `bead-model.json: HTTP ${response.status}. ` +
+          'Upload it beside index.html in the published folder.'
+        );
+      }
+
+      let bundle;
+      try {
+        bundle = await response.json();
+      } catch {
+        throw new Error('bead-model.json is not valid JSON. Export it again from Colab.');
+      }
+
+      if (!bundle.models?.Width || !bundle.models?.Height ||
+          !Array.isArray(bundle.boundary)) {
+        throw new Error('Use the bead-model.json exported from Colab.');
+      }
+      return bundle;
+    }
 
     function predictModel(model, inputs) {
       if (model.type === 'linear') {
@@ -118,12 +108,23 @@
       }
 
       if (model.type === 'forest' && model.trees?.length) {
-        const treeInputs = inputs.map(value => Math.fround(value));
+        const values = inputs.map(value => Math.fround(value));
         let sum = 0;
-
         for (const tree of model.trees) {
           let node = 0;
           while (tree.left[node] !== -1) {
-            node = treeInputs[tree.feature[node]] <= tree.threshold[node]
+            node = values[tree.feature[node]] <= tree.threshold[node]
               ? tree.left[node]
-              :
+              : tree.right[node];
+          }
+          sum += tree.value[node];
+        }
+        return sum / model.trees.length;
+      }
+
+      throw new Error('Unsupported model type in bead-model.json.');
+    }
+
+    async function main() {
+      status('Step 1 of 2: Loading bead-model.json…');
+      const model = await withTimeout(loadModel(), 'Mod
