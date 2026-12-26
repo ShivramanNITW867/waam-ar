@@ -1,10 +1,9 @@
-<!-- Republish WAAM AR -->
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WAAM AR —  Substrate</title>
+  <title>WAAM AR</title>
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; background: #101923; color: white; font: 16px system-ui; }
@@ -128,4 +127,283 @@
 
     async function main() {
       status('Step 1 of 2: Loading bead-model.json…');
-      const model = await withTimeout(loadModel(), 'Mod
+      const model = await withTimeout(loadModel(), 'Model file load timed out.');
+
+      status('Step 2 of 2: Loading the 3D viewer…');
+      const THREE = await withTimeout(
+        import('https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js'),
+        'Three.js load timed out. Try another network.'
+      );
+
+      for (const [id, feature] of [
+        ['current', 'current'],
+        ['speed', 'travel speed']
+      ]) {
+        const range = model.bounds?.[feature];
+        if (Array.isArray(range) && range.length === 2) {
+          const [min, max] = range;
+          $(id).min = min;
+          $(id).max = max;
+          $(id).title = `Observed range: ${min}–${max}`;
+        }
+      }
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(
+        52, innerWidth / innerHeight, 0.01, 30
+      );
+      camera.position.set(0.9, 0.75, 1.3);
+      camera.lookAt(0, 0.04, 0);
+
+      const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.xr.enabled = true;
+      renderer.xr.setReferenceSpaceType('local');
+      document.body.appendChild(renderer.domElement);
+
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x69778a, 2.1));
+      for (const [x, y, z, intensity] of [[2, 3, 1, 2], [-2, 1, -1, 0.9]]) {
+        const light = new THREE.DirectionalLight(0xffffff, intensity);
+        light.position.set(x, y, z);
+        scene.add(light);
+      }
+
+      const placement = new THREE.Group();
+      const assembly = new THREE.Group();
+      scene.add(placement);
+      placement.add(assembly);
+      assembly.visible = false;
+
+      // Generate a brushed-silver texture without a separate image file.
+      function brushedSilver(base, roughness, seed) {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+
+        for (let x = 0; x < canvas.width; x++) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          const shade = base + ((seed >>> 25) % 22) - 11;
+          ctx.fillStyle = `rgb(${shade}, ${shade}, ${Math.min(shade + 5, 255)})`;
+          ctx.fillRect(x, 0, 1, canvas.height);
+        }
+
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+
+        return new THREE.MeshStandardMaterial({
+          map: texture,
+          metalness: 0.28,
+          roughness
+        });
+      }
+
+      // Darker brushed silver for the substrate.
+      const plate = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        brushedSilver(159, 0.53, 17)
+      );
+      assembly.add(plate);
+
+      // Unit parabolic cross-section for the brighter silver track.
+      const section = new THREE.Shape();
+      section.moveTo(-0.5, 0);
+      for (let i = 1; i <= 48; i++) {
+        const x = i / 48 - 0.5;
+        section.lineTo(x, 1 - 4 * x * x);
+      }
+      section.closePath();
+
+      const beadGeometry = new THREE.ExtrudeGeometry(section, {
+        depth: 1,
+        bevelEnabled: false
+      });
+      beadGeometry.translate(0, 0, -0.5);
+
+      const bead = new THREE.Mesh(
+        beadGeometry,
+        brushedSilver(221, 0.32, 29)
+      );
+      assembly.add(bead);
+
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.035, 0.043, 32).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: 0x29f5c2, side: THREE.DoubleSide })
+      );
+      ring.visible = false;
+      ring.matrixAutoUpdate = false;
+      scene.add(ring);
+
+      let prediction = null;
+      let displayScale = 10;
+      let yaw = 0;
+      let session = null;
+      let hitSource = null;
+      let arSupported = false;
+
+      function draw() {
+        if (!prediction) return;
+        const { width, height } = prediction;
+        const unit = displayScale / 1000;
+
+        // Three.js axes: X = width, Y = thickness, Z = length.
+        plate.scale.set(50 * unit, 6 * unit, 100 * unit);
+        plate.position.y = 3 * unit;
+
+        // Plate bottom is at Y=0; the bead rests on the top at Y=6 mm.
+        bead.position.y = 6 * unit;
+        bead.scale.set(width * unit, height * unit, 50 * unit);
+        assembly.visible = true;
+
+        $('result').textContent =
+          `Width: ${width.toFixed(2)} mm · Height: ${height.toFixed(2)} mm` +
+          ` · H/W: ${(height / width).toFixed(3)}`;
+      }
+
+      function updateBead(event) {
+        event?.preventDefault();
+        if (!$('settings').reportValidity()) return;
+
+        try {
+          const current = $('current').valueAsNumber;
+          const speed = $('speed').valueAsNumber;
+          const inputs = [current, speed];
+
+          if (!inputs.every(Number.isFinite)) {
+            throw new Error('Enter two valid numbers.');
+          }
+
+          if (model.boundary.some(
+            ([a, b, offset]) => a * current + b * speed + offset > 1e-8
+          )) {
+            throw new Error('This current–speed combination is outside the measured region.');
+          }
+
+          const width = predictModel(model.models.Width, inputs);
+          const height = predictModel(model.models.Height, inputs);
+          if (![width, height].every(value => Number.isFinite(value) && value > 0)) {
+            throw new Error('The model returned invalid dimensions.');
+          }
+
+          prediction = { width, height };
+          draw();
+          if (!session) $('ar').disabled = !arSupported;
+
+          status(session && !placement.visible
+            ? 'Aim at a table. Tap outside the controls when the green ring appears.'
+            : 'Bead updated. Plate dimensions unchanged.');
+        } catch (error) {
+          status(error.message + (prediction ? ' Previous bead kept.' : ''));
+        }
+      }
+
+      $('settings').addEventListener('submit', updateBead);
+
+      $('scale').onclick = () => {
+        displayScale = displayScale === 10 ? 1 : 10;
+        $('scale').textContent = `Display: ${displayScale}×`;
+        draw();
+      };
+
+      $('rotate').onclick = () => {
+        yaw += Math.PI / 4;
+        assembly.rotation.y = yaw;
+      };
+
+      $('panel').addEventListener('beforexrselect', event => event.preventDefault());
+
+      function resetAR() {
+        session = null;
+        hitSource = null;
+        ring.visible = false;
+        placement.matrixAutoUpdate = true;
+        placement.matrix.identity();
+        placement.matrixWorldNeedsUpdate = true;
+        placement.visible = true;
+        $('ar').textContent = 'Start AR';
+        $('ar').disabled = !arSupported || !prediction;
+        status('Back in 3D preview.');
+      }
+
+      $('ar').onclick = async () => {
+        if (session) {
+          await session.end().catch(error => status(error.message));
+          return;
+        }
+
+        if (!prediction) return;
+        $('ar').disabled = true;
+
+        try {
+          const active = await navigator.xr.requestSession('immersive-ar', {
+            requiredFeatures: ['hit-test', 'dom-overlay'],
+            domOverlay: { root: $('overlay') }
+          });
+
+          session = active;
+          active.addEventListener('end', resetAR, { once: true });
+          placement.visible = false;
+          placement.matrixAutoUpdate = false;
+
+          await renderer.xr.setSession(active);
+          const viewerSpace = await active.requestReferenceSpace('viewer');
+          hitSource = await active.requestHitTestSource({ space: viewerSpace });
+
+          active.addEventListener('select', () => {
+            if (!ring.visible) return;
+            placement.matrix.copy(ring.matrix);
+            placement.matrixWorldNeedsUpdate = true;
+            placement.visible = true;
+            status('Placed. Change a parameter and tap Update bead.');
+          });
+
+          $('ar').textContent = 'Exit AR';
+          status('Aim at a table. Tap outside the controls when the green ring appears.');
+        } catch (error) {
+          if (session) await session.end().catch(() => {});
+          status(`Camera AR could not start: ${error.message}. Use the 3D preview.`);
+        } finally {
+          $('ar').disabled = !arSupported || !prediction;
+        }
+      };
+
+      renderer.setAnimationLoop((time, frame) => {
+        if (frame && hitSource) {
+          const ref = renderer.xr.getReferenceSpace();
+          const hit = frame.getHitTestResults(hitSource)[0];
+          const pose = hit && ref ? hit.getPose(ref) : null;
+
+          ring.visible = Boolean(pose);
+          if (pose) {
+            ring.matrix.fromArray(pose.transform.matrix);
+            ring.matrixWorldNeedsUpdate = true;
+          }
+        }
+
+        assembly.rotation.y = session ? yaw : yaw + time * 0.00035;
+        renderer.render(scene, camera);
+      });
+
+      window.addEventListener('resize', () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+      });
+
+      $('update').disabled = false;
+      updateBead();
+
+      try {
+        arSupported = Boolean(await navigator.xr?.isSessionSupported('immersive-ar'));
+      } catch {
+        arSupported = false;
+      }
+
+      $('ar').disabled = !arSupported || !prediction;
+      if (!arSupported) $('ar').textContent = 'Camera AR unavailable';
+    }
+
+    main().catch(error => status(`Could not start: ${error.message}`));
+  </script>
+</body>
+</html>
