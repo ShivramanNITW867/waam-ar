@@ -40,8 +40,8 @@
       bottom: max(8px, env(safe-area-inset-bottom));
       transform: translateX(-50%);
       width: min(460px, calc(100% - 24px));
-      max-height: 48vh;
-      max-height: 48dvh;
+      max-height: 46vh;
+      max-height: 46dvh;
       overflow-y: auto;
       overscroll-behavior: contain;
       pointer-events: auto;
@@ -65,7 +65,7 @@
     form label {
       display: grid;
       gap: 4px;
-      flex: 1 1 95px;
+      flex: 1 1 90px;
     }
 
     input, button { font: inherit; }
@@ -81,7 +81,7 @@
     button { background: #dce9f5; color: #102030; }
     button:disabled { opacity: .55; }
 
-    details { margin-top: 8px; }
+    details { margin-top: 6px; }
     summary { cursor: pointer; padding: 5px 0; }
 
     .axis {
@@ -120,21 +120,24 @@
         <button id="update" type="submit" disabled>Update bead</button>
       </form>
 
-      <details>
-        <summary>Roll, pitch and yaw</summary>
+      <nav aria-label="Display controls">
+        <button id="ar" type="button" disabled>Start AR</button>
+        <button id="scale" type="button" disabled>Display: 10×</button>
+        <button id="reset" type="button" disabled>Reset view</button>
+      </nav>
 
+      <details>
+        <summary>Fine rotation controls</summary>
         <label class="axis">
           <span>Roll</span>
           <input id="roll" type="range" min="-180" max="180" value="0">
           <output id="roll-value" for="roll">0°</output>
         </label>
-
         <label class="axis">
           <span>Pitch</span>
           <input id="pitch" type="range" min="-180" max="180" value="0">
           <output id="pitch-value" for="pitch">0°</output>
         </label>
-
         <label class="axis">
           <span>Yaw</span>
           <input id="yaw" type="range" min="-180" max="180" value="0">
@@ -142,15 +145,9 @@
         </label>
       </details>
 
-      <nav aria-label="Display controls">
-        <button id="ar" type="button" disabled>Start AR</button>
-        <button id="scale" type="button" disabled>Display: 10×</button>
-        <button id="reset" type="button" disabled>Reset view</button>
-      </nav>
-
       <p id="result" aria-live="polite"></p>
       <p id="status" role="status">Starting…</p>
-      <p><small>Drag above the controls to rotate. Pinch to zoom.</small></p>
+      <p><small>Drag to turn or tilt. Twist two fingers to roll. Pinch to zoom.</small></p>
     </section>
   </div>
 
@@ -172,6 +169,10 @@
     const PLATE_THICKNESS = 6;
     const TRACK_LENGTH = 50;
     const AXES = ['roll', 'pitch', 'yaw'];
+    const RAD = Math.PI / 180;
+
+    const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+    const wrap = degrees => ((degrees + 180) % 360 + 360) % 360 - 180;
 
     async function withTimeout(promise, message) {
       let timer;
@@ -205,7 +206,7 @@
 
       if (!model.models?.Width || !model.models?.Height ||
           !Array.isArray(model.boundary)) {
-        throw new Error('Model format not recognized. Use the Colab JSON export.');
+        throw new Error('Use the bead-model.json from the Colab browser export.');
       }
       return model;
     }
@@ -238,9 +239,6 @@
       throw new Error('Unsupported model type in bead-model.json.');
     }
 
-    const wrapDegrees = value => ((value + 180) % 360 + 360) % 360 - 180;
-    const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-
     async function main() {
       status('Step 1 of 2: Loading bead-model.json…');
       const model = await withTimeout(
@@ -267,13 +265,14 @@
 
       const scene = new THREE.Scene();
       const camera = new THREE.PerspectiveCamera(
-        52, innerWidth / innerHeight, 0.01, 30
+        52, innerWidth / innerHeight, 0.001, 50
       );
 
       const renderer = new THREE.WebGLRenderer({
         alpha: true,
         antialias: true
       });
+
       renderer.domElement.className = 'viewer';
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(innerWidth, innerHeight);
@@ -294,6 +293,7 @@
       placement.add(pivot);
       pivot.visible = false;
 
+      // Generate the brushed-silver texture without a separate image file.
       function brushedSilver(base, roughness, seed) {
         const canvas = document.createElement('canvas');
         canvas.width = canvas.height = 256;
@@ -310,9 +310,7 @@
         map.colorSpace = THREE.SRGBColorSpace;
 
         return new THREE.MeshStandardMaterial({
-          map,
-          metalness: 0.28,
-          roughness
+          map, roughness, metalness: 0.28
         });
       }
 
@@ -349,11 +347,13 @@
           side: THREE.DoubleSide
         })
       );
+
       ring.visible = false;
       ring.matrixAutoUpdate = false;
       scene.add(ring);
 
       const touch = $('touch');
+      const panel = $('panel');
       const fingers = new Map();
       const angles = { roll: 0, pitch: 0, yaw: 0 };
 
@@ -365,47 +365,44 @@
       let arSupported = false;
 
       function fitPreviewCamera() {
+        const width = innerWidth;
+        const height = innerHeight;
+        const open = clamp(panel.getBoundingClientRect().top, 1, height);
         const size = displayScale / 10;
-        const distance = size * Math.max(1, 0.75 / camera.aspect);
+        const distance = size * Math.max(
+          1, 0.75 / (width / height), 0.72 * height / open
+        );
 
         camera.position.set(
           0.85 * distance, 0.73 * distance, 1.35 * distance
         );
         camera.lookAt(0, 0.03 * size, 0);
 
-        // Move the 3D preview up, away from the bottom controls.
+        // Shift the preview up so its center is above the bottom panel.
         camera.setViewOffset(
-          innerWidth, innerHeight, 0, -innerHeight * 0.18,
-          innerWidth, innerHeight
+          width, height, 0, (height - open) / 2, width, height
         );
       }
 
       function applyTransform() {
-        const radians = Math.PI / 180;
-
-        // X = pitch, Y = yaw, Z = roll. Track length runs along Z.
+        // X = pitch, Y = yaw, Z = roll. The track runs along Z.
         pivot.rotation.set(
-          angles.pitch * radians,
-          angles.yaw * radians,
-          angles.roll * radians,
-          'YXZ'
+          angles.pitch * RAD, angles.yaw * RAD, angles.roll * RAD, 'YXZ'
         );
         pivot.scale.setScalar(zoom);
-
-        // At zero pitch/roll, keep the plate bottom at the placement point.
         pivot.position.y = PLATE_THICKNESS * displayScale * zoom / 2000;
 
         for (const axis of AXES) {
-          const degrees = Math.round(angles[axis]);
-          $(axis).value = degrees;
-          $(`${axis}-value`).textContent = `${degrees}°`;
+          const value = Math.round(angles[axis]);
+          $(axis).value = value;
+          $(`${axis}-value`).textContent = `${value}°`;
         }
       }
 
       function draw() {
         if (!prediction) return;
-        const { width, height } = prediction;
         const unit = displayScale / 1000;
+        const { width, height } = prediction;
 
         plate.scale.set(
           PLATE_WIDTH * unit,
@@ -430,8 +427,7 @@
 
         try {
           const inputs = [
-            $('current').valueAsNumber,
-            $('speed').valueAsNumber
+            $('current').valueAsNumber, $('speed').valueAsNumber
           ];
 
           if (!inputs.every(Number.isFinite)) {
@@ -459,7 +455,7 @@
 
           status(session && !placement.visible
             ? 'Aim at a tabletop and tap when the green ring appears.'
-            : 'Bead updated. Drag to rotate or pinch to zoom.');
+            : 'Bead updated.');
         } catch (error) {
           status(error.message + (prediction ? ' Previous bead kept.' : ''));
         }
@@ -472,9 +468,15 @@
         });
       }
 
-      function pinchDistance() {
+      function twoFingerState() {
         const [a, b] = fingers.values();
-        return Math.hypot(a.x - b.x, a.y - b.y);
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+
+        return {
+          distance: Math.hypot(dx, dy),
+          angle: Math.atan2(dy, dx) / RAD
+        };
       }
 
       touch.addEventListener('pointerdown', event => {
@@ -491,18 +493,31 @@
         const previous = fingers.get(event.pointerId);
         if (!previous) return;
 
-        const oldDistance = fingers.size === 2 ? pinchDistance() : 0;
+        const before = fingers.size === 2 ? twoFingerState() : null;
+
         fingers.set(event.pointerId, {
           x: event.clientX,
           y: event.clientY
         });
 
-        if (fingers.size === 1) {
-          angles.yaw = wrapDegrees(
+        if (!before) {
+          const open = Math.max(1, panel.getBoundingClientRect().top);
+
+          angles.yaw = wrap(
             angles.yaw + (event.clientX - previous.x) * 360 / innerWidth
           );
-        } else if (oldDistance > 0) {
-          zoom = clamp(zoom * pinchDistance() / oldDistance, 0.25, 3);
+          angles.pitch = wrap(
+            angles.pitch + (event.clientY - previous.y) * 180 / open
+          );
+        } else {
+          const after = twoFingerState();
+
+          if (before.distance >= 12 && after.distance >= 12) {
+            zoom = clamp(zoom * after.distance / before.distance, 0.25, 3);
+            angles.roll = wrap(
+              angles.roll - wrap(after.angle - before.angle)
+            );
+          }
         }
 
         applyTransform();
@@ -514,8 +529,8 @@
         });
       }
 
-      // Panel interactions and gestures should not move the AR placement.
-      for (const element of [$('panel'), touch]) {
+      // Let tabletop taps place the model, but not taps on controls or gestures.
+      for (const element of [panel, touch]) {
         element.addEventListener('beforexrselect', event => {
           event.preventDefault();
         });
@@ -539,7 +554,7 @@
 
         status(session && !placement.visible
           ? 'View reset. Aim at a tabletop to place the model.'
-          : 'Roll, pitch, yaw and pinch zoom reset.');
+          : 'Rotation and pinch zoom reset.');
       };
 
       function resetAR() {
@@ -596,7 +611,7 @@
             ring.visible = false;
             touch.hidden = false;
 
-            status('Placed. Drag, pinch, or use the rotation sliders.');
+            status('Placed. Drag, twist, or pinch above the controls.');
           });
 
           $('ar').textContent = 'Exit AR';
@@ -616,6 +631,7 @@
           const pose = hit && reference ? hit.getPose(reference) : null;
 
           ring.visible = Boolean(pose);
+
           if (pose) {
             ring.matrix.fromArray(pose.transform.matrix);
             ring.matrixWorldNeedsUpdate = true;
@@ -630,6 +646,12 @@
         renderer.setSize(innerWidth, innerHeight);
         if (!session) fitPreviewCamera();
       });
+
+      // Recenter when results wrap or the rotation controls expand.
+      const panelObserver = new ResizeObserver(() => {
+        if (!session) fitPreviewCamera();
+      });
+      panelObserver.observe(panel);
 
       fitPreviewCamera();
       touch.hidden = false;
