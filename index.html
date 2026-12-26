@@ -13,7 +13,7 @@
       color: #fff;
       font: 16px system-ui, sans-serif;
     }
-    canvas { display: block; position: fixed; inset: 0; }
+    canvas { position: fixed; inset: 0; display: block; }
     #overlay { position: fixed; inset: 0; z-index: 1; pointer-events: none; }
     #panel {
       pointer-events: auto;
@@ -22,304 +22,359 @@
       overflow: auto;
       margin: 12px;
       padding: 14px;
-      background: #102030ed;
       border: 1px solid #53677b;
       border-radius: 14px;
+      background: #102030ed;
     }
-    h1 { font-size: 19px; margin: 0 0 10px; }
-    form, .buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
-    label { display: grid; gap: 4px; flex: 1 1 110px; }
+    h1 { margin: 0 0 10px; font-size: 19px; }
+    form, .buttons {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: end;
+      gap: 8px;
+    }
+    label { display: grid; gap: 4px; flex: 1 1 120px; }
     input, button {
       font: inherit;
-      border-radius: 8px;
       padding: 8px;
-      min-height: 40px;
+      min-height: 42px;
+      border-radius: 8px;
     }
     input { width: 100%; min-width: 0; border: 1px solid #879bab; }
-    button { border: 0; background: #dce9f5; color: #102030; }
+    button { border: 0; color: #102030; background: #dce9f5; }
     button:disabled { opacity: .55; }
     .buttons { margin-top: 9px; }
     p { margin: 8px 0 0; }
     #result { color: #ffd1a0; }
-    #note { font-size: 13px; color: #ccdae8; }
+    .note { color: #ccdae8; font-size: 13px; }
   </style>
 </head>
 <body>
   <div id="overlay">
     <section id="panel" aria-label="Weld bead controls">
       <h1>WAAM Weld Bead AR</h1>
+
       <form id="settings">
-        <label for="current">Current
+        <label>
+          Current
           <input id="current" type="number" step="any"
                  inputmode="decimal" value="112" required>
         </label>
-        <label for="speed">Travel speed
+        <label>
+          Travel speed
           <input id="speed" type="number" step="any"
                  inputmode="decimal" value="26" required>
         </label>
-        <button id="update" type="submit">Update bead</button>
+        <button id="update" type="submit" disabled>Update bead</button>
       </form>
+
       <div class="buttons">
         <button id="ar" type="button" disabled>Start AR</button>
         <button id="scale" type="button">Display: 10×</button>
         <button id="rotate" type="button">Rotate 45°</button>
       </div>
+
       <p id="result" aria-live="polite"></p>
-      <p id="status" role="status">Loading 3D viewer…</p>
-      <p id="note">Illustrative profile. Track length is fixed at 50 mm.</p>
+      <p id="status" role="status">Loading the viewer and model…</p>
+      <p class="note">Illustrative parabolic bead. Track length is fixed at 50 mm.</p>
     </section>
   </div>
 
   <script type="module">
-    import * as THREE from
-      'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js';
-
-    // CHANGE THIS to your Python backend's HTTPS address, not your GitHub link.
-    const API_BASE = 'https://YOUR-PYTHON-BACKEND-HOST'.replace(/\/+$/, '');
-
     const $ = id => document.getElementById(id);
     const status = text => { $('status').textContent = text; };
 
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(
-      55, innerWidth / innerHeight, 0.01, 20
-    );
-    camera.position.set(0.54, 0.38, 0.68);
-    camera.lookAt(0, 0.03, 0);
+    async function main() {
+      const THREE = await import(
+        'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js'
+      );
 
-    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    renderer.setSize(innerWidth, innerHeight);
-    renderer.xr.enabled = true;
-    renderer.xr.setReferenceSpaceType('local');
-    document.body.appendChild(renderer.domElement);
-
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x52677d, 2));
-    const lamp = new THREE.DirectionalLight(0xffffff, 2);
-    lamp.position.set(1, 2, 1);
-    scene.add(lamp);
-
-    const placement = new THREE.Group();
-    const profile = new THREE.Group();
-    scene.add(placement);
-    placement.add(profile);
-
-    // Unit profile: width 1, height 1, and length 1 before scaling.
-    const section = new THREE.Shape();
-    section.moveTo(-0.5, 0);
-    for (let i = 1; i <= 40; i++) {
-      const x = -0.5 + i / 40;
-      section.lineTo(x, 1 - 4 * x * x);
-    }
-    section.closePath();
-
-    const geometry = new THREE.ExtrudeGeometry(section, {
-      depth: 1, bevelEnabled: false
-    });
-    geometry.translate(0, 0, -0.5);
-
-    const bead = new THREE.Mesh(
-      geometry,
-      new THREE.MeshStandardMaterial({ color: 0xff8a30, roughness: 0.48 })
-    );
-    bead.visible = false;
-    profile.add(bead);
-
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.035, 0.043, 32).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0x29f5c2, side: THREE.DoubleSide })
-    );
-    ring.matrixAutoUpdate = false;
-    ring.visible = false;
-    scene.add(ring);
-
-    let prediction = null;
-    let displayScale = 10;
-    let yaw = 0;
-    let session = null;
-    let hitSource = null;
-    let arSupported = false;
-
-    function redrawBead() {
-      if (!prediction) return;
-      const { width, height } = prediction;
-      const metres = displayScale / 1000;
-      bead.scale.set(width * metres, height * metres, 50 * metres);
-      bead.visible = true;
-      $('result').textContent =
-        `Width: ${width.toFixed(2)} mm · Height: ${height.toFixed(2)} mm` +
-        ` · H/W: ${(height / width).toFixed(3)}`;
-    }
-
-    async function api(path, options) {
-      if (API_BASE.includes('YOUR-PYTHON-BACKEND-HOST')) {
-        throw new Error('Set API_BASE in index.html to your deployed backend URL.');
-      }
-
-      let response;
-      try {
-        response = await fetch(`${API_BASE}${path}`, options);
-      } catch {
-        throw new Error('Cannot reach the backend. Check its HTTPS URL and CORS settings.');
-      }
-
-      const data = await response.json().catch(() => null);
-      if (!response.ok || !data) {
+      // Relative URL keeps the model inside your GitHub repository's site.
+      const response = await fetch('./bead-model.json');
+      if (!response.ok) {
         throw new Error(
-          typeof data?.detail === 'string'
-            ? data.detail
-            : `Backend did not return valid data (HTTP ${response.status}).`
+          `Cannot load bead-model.json (HTTP ${response.status}). ` +
+          'Upload it beside index.html and check the filename.'
         );
       }
-      return data;
-    }
 
-    async function updatePrediction(event) {
-      event?.preventDefault();
-      if ($('update').disabled || !$('settings').reportValidity()) return;
-      $('update').disabled = true;
-      status('Getting prediction…');
-
+      let bundle;
       try {
-        const data = await api('/api/predict', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            current: $('current').valueAsNumber,
-            travel_speed: $('speed').valueAsNumber
-          })
-        });
-
-        if (![data.width, data.height].every(n => Number.isFinite(n) && n > 0)) {
-          throw new Error('The model returned invalid dimensions.');
-        }
-
-        prediction = data;
-        redrawBead();
-        if (arSupported && !session) $('ar').disabled = false;
-        status(session && !placement.visible
-          ? 'Aim at a table. Tap outside the controls when the green ring appears.'
-          : 'Bead updated.');
-      } catch (error) {
-        status(error.message + (prediction ? ' Previous bead kept.' : ''));
-      } finally {
-        $('update').disabled = false;
+        bundle = await response.json();
+      } catch {
+        throw new Error('bead-model.json is not valid JSON. Export it again from Colab.');
       }
-    }
 
-    $('settings').addEventListener('submit', updatePrediction);
-
-    $('scale').addEventListener('click', () => {
-      displayScale = displayScale === 10 ? 1 : 10;
-      $('scale').textContent = `Display: ${displayScale}×`;
-      redrawBead();
-    });
-
-    $('rotate').addEventListener('click', () => {
-      yaw += Math.PI / 4;
-      profile.rotation.y = yaw;
-    });
-
-    // A control tap should not also move the bead.
-    $('panel').addEventListener('beforexrselect', event => event.preventDefault());
-
-    function resetAR() {
-      hitSource?.cancel();
-      hitSource = null;
-      session = null;
-      ring.visible = false;
-      placement.matrix.identity();
-      placement.matrixWorldNeedsUpdate = true;
-      placement.matrixAutoUpdate = true;
-      placement.visible = true;
-      $('ar').textContent = 'Start AR';
-      $('ar').disabled = !arSupported || !prediction;
-      status('Back in 3D preview.');
-    }
-
-    $('ar').addEventListener('click', async () => {
-      if (session) {
-        await session.end();
-        return;
+      if (!bundle.models?.Width || !bundle.models?.Height ||
+          !Array.isArray(bundle.boundary)) {
+        throw new Error('Model format not recognized. Use the Colab JSON export.');
       }
-      if (!prediction) return;
-      $('ar').disabled = true;
 
-      try {
-        const active = await navigator.xr.requestSession('immersive-ar', {
-          requiredFeatures: ['hit-test', 'dom-overlay'],
-          domOverlay: { root: $('overlay') }
-        });
-
-        session = active;
-        active.addEventListener('end', resetAR, { once: true });
-        placement.visible = false;
-        placement.matrixAutoUpdate = false;
-
-        await renderer.xr.setSession(active);
-        const viewerSpace = await active.requestReferenceSpace('viewer');
-        hitSource = await active.requestHitTestSource({ space: viewerSpace });
-
-        active.addEventListener('select', () => {
-          if (!ring.visible) return;
-          placement.matrix.copy(ring.matrix);
-          placement.matrixWorldNeedsUpdate = true;
-          placement.visible = true;
-          status('Placed. Change a parameter and tap Update bead.');
-        });
-
-        $('ar').textContent = 'Exit AR';
-        status('Aim at a table. Tap outside the controls when the green ring appears.');
-      } catch (error) {
-        if (session) await session.end().catch(() => {});
-        status(`Camera AR could not start: ${error.message}. Use the 3D preview.`);
-      } finally {
-        $('ar').disabled = !arSupported || !prediction;
-      }
-    });
-
-    renderer.setAnimationLoop((time, frame) => {
-      if (frame && hitSource) {
-        const referenceSpace = renderer.xr.getReferenceSpace();
-        const hit = frame.getHitTestResults(hitSource)[0];
-        const pose = hit && referenceSpace ? hit.getPose(referenceSpace) : null;
-        ring.visible = Boolean(pose);
-        if (pose) {
-          ring.matrix.fromArray(pose.transform.matrix);
-          ring.matrixWorldNeedsUpdate = true;
+      for (const [id, name] of [
+        ['current', 'current'],
+        ['speed', 'travel speed']
+      ]) {
+        const bounds = bundle.bounds?.[name];
+        if (Array.isArray(bounds) && bounds.length === 2) {
+          $('' + id).min = bounds[0];
+          $('' + id).max = bounds[1];
+          $(id).title = `Observed range: ${bounds[0]}–${bounds[1]}`;
         }
       }
 
-      profile.rotation.y = session ? yaw : yaw + time * 0.0004;
-      renderer.render(scene, camera);
-    });
+      function predictModel(model, inputs) {
+        if (model.type === 'linear') {
+          return model.coef.reduce(
+            (sum, coefficient, i) => sum + coefficient * inputs[i],
+            model.intercept
+          );
+        }
 
-    window.addEventListener('resize', () => {
-      camera.aspect = innerWidth / innerHeight;
-      camera.updateProjectionMatrix();
+        if (model.type === 'forest' && model.trees.length) {
+          // scikit-learn casts tree inputs to float32 before traversal.
+          const treeInputs = inputs.map(value => Math.fround(value));
+          let sum = 0;
+
+          for (const tree of model.trees) {
+            let node = 0;
+            while (tree.left[node] !== -1) {
+              node = treeInputs[tree.feature[node]] <= tree.threshold[node]
+                ? tree.left[node]
+                : tree.right[node];
+            }
+            sum += tree.value[node];
+          }
+
+          return sum / model.trees.length;
+        }
+
+        throw new Error('Unsupported model in bead-model.json.');
+      }
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(
+        55, innerWidth / innerHeight, 0.01, 20
+      );
+      camera.position.set(0.54, 0.38, 0.68);
+      camera.lookAt(0, 0.03, 0);
+
+      const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
       renderer.setSize(innerWidth, innerHeight);
-    });
+      renderer.xr.enabled = true;
+      renderer.xr.setReferenceSpaceType('local');
+      document.body.appendChild(renderer.domElement);
 
-    try {
-      arSupported = Boolean(await navigator.xr?.isSessionSupported('immersive-ar'));
-    } catch {
-      arSupported = false;
-    }
-    if (!arSupported) $('ar').textContent = 'Camera AR unavailable';
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x52677d, 2));
+      const lamp = new THREE.DirectionalLight(0xffffff, 2);
+      lamp.position.set(1, 2, 1);
+      scene.add(lamp);
 
-    api('/api/ranges').then(bounds => {
-      for (const [id, key] of [['current', 'current'], ['speed', 'travel speed']]) {
-        if (Array.isArray(bounds[key]) && bounds[key].length === 2) {
-          const [min, max] = bounds[key];
-          Object.assign($(id), { min, max });
-          $(id).title = `Observed range: ${min}–${max}`;
+      const placement = new THREE.Group();
+      const profile = new THREE.Group();
+      scene.add(placement);
+      placement.add(profile);
+
+      // Unit parabolic cross-section. Width, height, and length are scaled below.
+      const section = new THREE.Shape();
+      section.moveTo(-0.5, 0);
+      for (let i = 1; i <= 40; i++) {
+        const x = -0.5 + i / 40;
+        section.lineTo(x, 1 - 4 * x * x);
+      }
+      section.closePath();
+
+      const geometry = new THREE.ExtrudeGeometry(section, {
+        depth: 1,
+        bevelEnabled: false
+      });
+      geometry.translate(0, 0, -0.5);
+
+      const bead = new THREE.Mesh(
+        geometry,
+        new THREE.MeshStandardMaterial({ color: 0xff8a30, roughness: 0.48 })
+      );
+      bead.visible = false;
+      profile.add(bead);
+
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.035, 0.043, 32).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: 0x29f5c2, side: THREE.DoubleSide })
+      );
+      ring.matrixAutoUpdate = false;
+      ring.visible = false;
+      scene.add(ring);
+
+      let prediction = null;
+      let displayScale = 10;
+      let yaw = 0;
+      let session = null;
+      let hitSource = null;
+      let arSupported = false;
+
+      function redrawBead() {
+        if (!prediction) return;
+        const { width, height } = prediction;
+        const factor = displayScale / 1000;
+        bead.scale.set(width * factor, height * factor, 50 * factor);
+        bead.visible = true;
+
+        $('result').textContent =
+          `Width: ${width.toFixed(2)} mm · Height: ${height.toFixed(2)} mm` +
+          ` · H/W: ${(height / width).toFixed(3)}`;
+      }
+
+      function updateBead(event) {
+        event?.preventDefault();
+        if (!$('settings').reportValidity()) return;
+
+        try {
+          const current = $('current').valueAsNumber;
+          const speed = $('speed').valueAsNumber;
+          if (![current, speed].every(Number.isFinite)) {
+            throw new Error('Enter a valid current and travel speed.');
+          }
+
+          const outside = bundle.boundary.some(
+            ([a, b, offset]) => a * current + b * speed + offset > 1e-8
+          );
+          if (outside) {
+            throw new Error('This current–speed combination is outside the measured region.');
+          }
+
+          const width = predictModel(bundle.models.Width, [current, speed]);
+          const height = predictModel(bundle.models.Height, [current, speed]);
+
+          if (![width, height].every(n => Number.isFinite(n) && n > 0)) {
+            throw new Error('The model returned invalid dimensions.');
+          }
+
+          prediction = { width, height };
+          redrawBead();
+          if (!session) $('ar').disabled = !arSupported;
+
+          status(session && !placement.visible
+            ? 'Aim at a table. Tap outside the controls when the green ring appears.'
+            : 'Bead updated.');
+        } catch (error) {
+          status(error.message + (prediction ? ' Previous bead kept.' : ''));
         }
       }
-    }).catch(() => {
-      // The prediction request reports backend errors in the panel.
-    });
 
-    await updatePrediction();
+      $('settings').addEventListener('submit', updateBead);
+
+      $('scale').addEventListener('click', () => {
+        displayScale = displayScale === 10 ? 1 : 10;
+        $('scale').textContent = `Display: ${displayScale}×`;
+        redrawBead();
+      });
+
+      $('rotate').addEventListener('click', () => {
+        yaw += Math.PI / 4;
+        profile.rotation.y = yaw;
+      });
+
+      // Tapping an input or button should not also place the bead.
+      $('panel').addEventListener('beforexrselect', event => event.preventDefault());
+
+      function resetAR() {
+        hitSource = null;
+        session = null;
+        ring.visible = false;
+        placement.matrix.identity();
+        placement.matrixWorldNeedsUpdate = true;
+        placement.matrixAutoUpdate = true;
+        placement.visible = true;
+        $('ar').textContent = 'Start AR';
+        $('ar').disabled = !arSupported || !prediction;
+        status('Back in 3D preview.');
+      }
+
+      $('ar').addEventListener('click', async () => {
+        if (session) {
+          try {
+            await session.end();
+          } catch (error) {
+            status(`Could not exit AR: ${error.message}`);
+          }
+          return;
+        }
+
+        if (!prediction) return;
+        $('ar').disabled = true;
+
+        try {
+          const active = await navigator.xr.requestSession('immersive-ar', {
+            requiredFeatures: ['hit-test', 'dom-overlay'],
+            domOverlay: { root: $('overlay') }
+          });
+
+          session = active;
+          active.addEventListener('end', resetAR, { once: true });
+          placement.visible = false;
+          placement.matrixAutoUpdate = false;
+
+          await renderer.xr.setSession(active);
+          const viewerSpace = await active.requestReferenceSpace('viewer');
+          hitSource = await active.requestHitTestSource({ space: viewerSpace });
+
+          active.addEventListener('select', () => {
+            if (!ring.visible) return;
+            placement.matrix.copy(ring.matrix);
+            placement.matrixWorldNeedsUpdate = true;
+            placement.visible = true;
+            status('Placed. Change a parameter and tap Update bead.');
+          });
+
+          $('ar').textContent = 'Exit AR';
+          status('Aim at a table. Tap outside the controls when the green ring appears.');
+        } catch (error) {
+          if (session) await session.end().catch(() => {});
+          status(`Camera AR could not start: ${error.message}. Use the 3D preview.`);
+        } finally {
+          $('ar').disabled = !arSupported || !prediction;
+        }
+      });
+
+      renderer.setAnimationLoop((time, frame) => {
+        if (frame && hitSource) {
+          const referenceSpace = renderer.xr.getReferenceSpace();
+          const hit = frame.getHitTestResults(hitSource)[0];
+          const pose = hit && referenceSpace ? hit.getPose(referenceSpace) : null;
+          ring.visible = Boolean(pose);
+
+          if (pose) {
+            ring.matrix.fromArray(pose.transform.matrix);
+            ring.matrixWorldNeedsUpdate = true;
+          }
+        }
+
+        profile.rotation.y = session ? yaw : yaw + time * 0.0004;
+        renderer.render(scene, camera);
+      });
+
+      window.addEventListener('resize', () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+      });
+
+      $('update').disabled = false;
+      updateBead();
+
+      try {
+        arSupported = Boolean(await navigator.xr?.isSessionSupported('immersive-ar'));
+      } catch {
+        arSupported = false;
+      }
+
+      $('ar').disabled = !arSupported || !prediction;
+      if (!arSupported) $('ar').textContent = 'Camera AR unavailable';
+    }
+
+    main().catch(error => {
+      status(`Could not start the app: ${error.message}`);
+    });
   </script>
 </body>
 </html>
